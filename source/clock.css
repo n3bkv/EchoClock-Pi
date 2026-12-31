@@ -1,0 +1,58 @@
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+:root{color-scheme:dark;--white:#fff9ed;--label:#dedbd1;--amber:#ffbd65;--muted:#959796;--cool:#b2cddd;--rule:#424440}
+html,body{width:100%;height:100%;overflow:hidden;background:#000;margin:0;color:var(--white);font-family:Arial,Helvetica,sans-serif}
+body{user-select:none;-webkit-user-select:none;touch-action:manipulation}
+button {font:inherit;border:none;color:inherit;cursor:pointer;background:none;padding:0}
+button:focus-visible,a:focus-visible{outline:2px solid var(--amber);outline-offset:3px}
+a{color:inherit;text-decoration:none}
+#face{color:var(--white);position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:200em;height:100em;text-align:center;transition:opacity 1s}
+body.night #face{--white:#ff9a54;--label:#f09457;--amber:#fc8944;--cool:#ef985a;--muted:#e08848;--rule:#99471f;opacity:.39}
+body.night #start{background:#ffbd75}
+.heading{position:absolute;left:0;top:5.1em;right:0;font-size:1em}
+#date{font-size:6.8em;letter-spacing:.021em;top:.67em;font-weight:400;line-height:1.24;color:var(--label)}
+#clock{position:absolute;top:17.8em;left:7em;width:186em;height:52em;display:block}
+#time{width:100%;height:100%;display:block;overflow:visible}
+#weather,#waiting{position:absolute;left:0;right:0;top:75em;height:12em;display:flex;align-items:center;justify-content:center;white-space:nowrap}
+#icon{height:12em;width:12em;margin-right:2.9em;fill:none;color:var(--amber);stroke:currentColor;stroke-width:4;stroke-linecap:round;stroke-linejoin:round}
+#temperature{font-size:10.3em;font-weight:600;letter-spacing:-.045em}
+#temperature small{font-size:.54em;font-weight:500;vertical-align:top;line-height:1.55;margin-left:.08em}
+#condition{color:var(--label);font-size:7.3em;letter-spacing:-.02em;margin-left:.57em}
+#wind{display:flex;align-items:center;color:var(--cool);border-left:.36em solid var(--rule);height:6.6em;margin-left:5.8em;padding-left:5.7em}
+#wind svg{height:6.3em;width:7.8em;fill:none;stroke:currentColor;stroke-linecap:round;stroke-width:2.7;margin-right:2.2em}
+#speed{font-size:6.4em}
+#source{font-size:3.2em;position:absolute;bottom:1em;left:0;right:0;color:var(--muted);letter-spacing:.038em}
+#credit:before{content:"  ·  ";white-space:pre}
+#waiting{font-size:5.3em;top:14.15em;height:2.25em;color:var(--muted)}
+.accent{background:#ffc378;color:#1d1408;border-radius:2em;font-weight:bold}
+#start{position:absolute;top:.9em;right:1em;font-size:4.15em;padding:.63em 1em;white-space:nowrap}
+#start span{font-size:.75em;padding-right:.4em}
+#panel{position:fixed;inset:0;z-index:1;display:flex;justify-content:center;align-items:center;background:#0c0d0e;overflow:auto;font-size:4.5vh}
+.options{width:32em;max-width:94vw}
+header,.choice{display:flex;justify-content:space-between;align-items:center}
+header{padding-bottom:.55em}
+h1{margin:0;font-size:1.3em;font-weight:600}
+.choice{padding:.5em 0;border-top:1px solid #33383a}
+#panel button{padding:.61em .95em}
+.choice button{background:#232628;border-radius:.5em;margin-left:.4em}
+.choice button[aria-pressed=true]{color:#ffd7a1;background:#493420;box-shadow:inset 0 0 0 1px #b78652}
+.notes{font-size:.76em;color:#bac0c5;line-height:1.48;padding-top:.65em}
+#mediaInfo{color:#ffcd87}
+#message{position:fixed;bottom:4%;left:50%;transform:translateX(-50%);background:#262524;color:#fff3d9;border-radius:.6em;font-size:4.2vh;white-space:nowrap;padding:.7em 1em;z-index:2}
+@media(max-aspect-ratio:13/10){#panel{font-size:2.9vw}}
+@media(max-height:300px){#panel{align-items:flex-start;font-size:14px}.options{padding:1em 0}}
+
+#face.hasRain #clock{top:15.2em;height:48em}
+#face.hasRain #date{top:.43em;font-size:6.3em}
+#face.hasRain #weather{top:66.1em}
+#rain{position:absolute;top:80.9em;left:0;right:0;display:flex;justify-content:center;align-items:center;height:8.6em;color:var(--cool);white-space:nowrap}
+#rain svg{width:5.5em;height:6.2em;margin-right:1.9em;stroke:currentColor;fill:none;stroke-width:2.7;stroke-linecap:round;stroke-linejoin:round}
+#rate,#accum{font-size:5.55em;letter-spacing:.005em}
+#accum:before{content:" · ";color:var(--muted);white-space:pre;margin:0 .27em}
+#accum{color:var(--label)}
+#face.hasRain #source{bottom:.85em}
+#panel{font-size:4.2vh}
+@media(max-aspect-ratio:13/10){#panel{font-size:2.9vw}}
+
+#panel .notes{font-size:.74em;line-height:1.33}
+#sensorInfo{color:#b2cddd}

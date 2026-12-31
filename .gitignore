@@ -1,0 +1,6 @@
+.DS_Store
+__pycache__/
+*.pyc
+*.zip
+# Your own addresses and station serials stay out of git
+/settings.json

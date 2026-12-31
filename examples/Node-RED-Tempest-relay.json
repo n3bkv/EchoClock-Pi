@@ -1,0 +1,15 @@
+[
+  {
+    "id": "3bc45208f76be22c",
+    "type": "function",
+    "name": "Copy Tempest observations for clock",
+    "func": "let data = msg.payload;\ntry {\n    if (Buffer.isBuffer(data)) data = data.toString('utf8');\n    if (typeof data === 'string') data = JSON.parse(data);\n    if (!data || data.type !== 'obs_st' || !Array.isArray(data.obs)) return null;\n    return {payload: JSON.stringify(data)};\n} catch (error) { return null; }",
+    "outputs": 1, "noerr": 0, "initialize": "", "finalize": "", "libs": [],
+    "x": 310, "y": 260, "wires": [["ac33f647e29b1881"]]
+  },
+  {
+    "id": "ac33f647e29b1881", "type": "udp out", "name": "Clock on this Pi",
+    "addr": "127.0.0.1", "iface": "", "port": "50223", "ipv": "udp4", "outport": "",
+    "base64": false, "multicast": "false", "x": 650, "y": 260, "wires": []
+  }
+]

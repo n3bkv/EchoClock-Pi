@@ -1,0 +1,17 @@
+{
+  "listen": "192.168.1.50",
+  "port": 8787,
+  "place": "New York",
+  "time_zone": "America/New_York",
+  "latitude": 40.71,
+  "longitude": -74.01,
+  "units": "us",
+  "wind_unit": "auto",
+  "night_start": 22,
+  "night_end": 7,
+  "open_meteo": true,
+  "tempest_udp": false,
+  "tempest_mode": "auto",
+  "tempest_serial": "",
+  "tempest_names": {}
+}
