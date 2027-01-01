@@ -14,13 +14,19 @@ import urllib.parse
 import urllib.request
 
 BASE = Path(__file__).resolve().parent
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 LAN = tuple(ipaddress.ip_network(n) for n in
             ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/clock.js": ("clock.js", "application/javascript; charset=utf-8"),
           "/clock.css": ("clock.css", "text/css; charset=utf-8"),
           "/silence.mp3": ("silence.mp3", "audio/mpeg")}
+
+EVENING = 18            # Local hour when the forecast changes to tomorrow.
+FORECAST_TTL = 6*3600
+LIGHTNING_TTL = 15*60
+GUST_WINDOW = 10*60
+RAIN_HOLD = 30*60       # Keep the rain line up between showers.
 
 WIND_UNITS = ("mph", "km/h", "m/s", "kt")
 
@@ -51,6 +57,10 @@ def load_config(path):
         c["wind_unit"] = "km/h" if c["units"] == "metric" else "mph"
     if c["wind_unit"] not in WIND_UNITS:
         raise ValueError("wind_unit must be auto, " + ", ".join(WIND_UNITS))
+    # Display extras added in 1.4.0. Older settings files get them switched on.
+    for key in ("forecast", "lightning", "gusts"):
+        if not isinstance(c.setdefault(key, True), bool):
+            raise ValueError(key + " must be true or false")
     c.setdefault("tempest_mode", "auto")
     if c["tempest_mode"] not in ("auto", "relay"):
         raise ValueError('tempest_mode must be "auto" or "relay"')
@@ -87,10 +97,14 @@ def station_packet(data, serial, now):
         return None
     t = number(a[0], now - 300, now + 60)
     wind = optional(a[2], 0, 150)
+    gust = optional(a[3], 0, 150)
     mm = optional(a[12], 0, 500)
+    strikes = optional(a[15], 1, 100000) if len(a) > 15 else None
     return dict(time=t, temp=number(a[7], -95, 70)*1.8+32,
                 humidity=optional(a[8], 0, 100),
                 wind=None if wind is None else wind*2.236936,
+                gust=None if gust is None else gust*2.236936,
+                strike_km=optional(a[14], 0, 100) if strikes else None, strikes=bool(strikes),
                 rain=bool(mm) or a[13] in (1, 3), hail=a[13] in (2, 3),
                 rain_mm=mm, precip_type=optional(a[13], 0, 3))
 
@@ -122,18 +136,60 @@ class RainLog:
         first, last = min(self.samples), self.latest
         missing = last - first + 1 - len(self.samples)
         recent = [mm for i,mm in self.samples.items() if last-60 < i <= last]
-        return dict(rain_observed_in=round(sum(self.samples.values())/25.4, 6),
+        wet = max((i for i,mm in self.samples.items() if mm>0), default=None)
+        return dict(rain_recent=wet is not None and now-(wet+1)*60 < RAIN_HOLD,
+                    rain_observed_in=round(sum(self.samples.values())/25.4, 6),
                     rain_since=first*60, rain_missing_minutes=missing,
                     rain_samples=len(self.samples),
                     rain_hour_in=round(sum(recent)/25.4,6) if len(recent)==60 else None)
 
 
 def forecast_url(c):
-    return "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode({
+    query = {
         "latitude": c["latitude"], "longitude": c["longitude"],
         "current": "temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,is_day,rain,showers",
         "wind_speed_unit": "mph", "temperature_unit": "fahrenheit", "timeformat": "unixtime"
-    })
+    }
+    if c["forecast"]:
+        # UTC days from yesterday through the day after tomorrow cover every local time zone.
+        query.update(hourly="temperature_2m,precipitation_probability", past_days=1, forecast_days=3)
+    return "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(query)
+
+def forecast_hours(payload):
+    """Hourly (time, degrees F, rain chance) rows. Missing temperatures are skipped."""
+    h = payload["hourly"]
+    rows = []
+    for t, temp, chance in zip(h["time"], h["temperature_2m"], h["precipitation_probability"]):
+        temp = optional(temp, -150, 160)
+        if temp is not None:
+            rows.append((int(t), temp, optional(chance, 0, 100)))
+    return rows
+
+def outlook(rows, now):
+    """One line of forecast: today, tomorrow or a freezing night."""
+    hour = time.localtime(now).tm_hour
+    if hour >= EVENING or hour < 6:
+        # The night runs until 9 AM.
+        y, m, d = time.localtime(now)[:3]
+        end = time.mktime((y, m, d + (hour >= EVENING), 9, 0, 0, 0, 0, -1))
+        night = [temp for t, temp, _ in rows if now-3600 < t <= end]
+        if len(night) >= 3 and min(night) <= 32:
+            return dict(label="Tonight", high=None, low=min(night), rain_chance=None, freezing=True)
+    day = local_day(now)
+    label = "Today"
+    if hour >= EVENING:
+        # Noon tomorrow is safe across daylight saving changes.
+        label = "Tomorrow"
+        y, m, d = time.localtime(now)[:3]
+        day = local_day(time.mktime((y, m, d+1, 12, 0, 0, 0, 0, -1)))
+    chosen = [row for row in rows if local_day(row[0]) == day]
+    if len(chosen) < 20:
+        return None
+    temps = [row[1] for row in chosen]
+    # Today's rain chance covers the hours still ahead.
+    chances = [row[2] for row in chosen if row[2] is not None and row[0] > now-3600]
+    return dict(label=label, high=max(temps), low=min(temps),
+                rain_chance=max(chances) if chances else None, freezing=False)
 
 def model_packet(payload, now):
     a = payload["current"]
@@ -154,6 +210,8 @@ class Weather:
         self.station = self.model = None
         self.lock = threading.Lock()
         self.gauge = RainLog()
+        self.hours, self.hours_time = [], 0
+        self.strikes, self.gusts = [], []
         self.selected = config["tempest_serial"]
         self.sensors = {}
         for sid in (self.selected, *config["tempest_names"]):
@@ -200,6 +258,10 @@ class Weather:
                 "selected":serial == self.selected, "packets":0, "observations":0,
                 "last_packet":None, "last_observation":None, "last_kind":None}
 
+    def add_strike(self, t, km, now):
+        self.strikes = [s for s in self.strikes if now-s[0] < LIGHTNING_TTL][-500:]
+        self.strikes.append((t, km))
+
     def sensor_summary(self, now):
         result = {}
         for sid, stats in self.sensors.items():
@@ -237,6 +299,12 @@ class Weather:
                                   (stats["name"],serial,sender or self.path,
                                    "selected" if serial==self.selected else "ignored"),flush=True)
                         stats.update(last_observation=now,observations=stats["observations"]+1)
+            if kind == "evt_strike" and serial == self.selected:
+                event = msg["evt"]
+                when = number(event[0], now - LIGHTNING_TTL, now + 60)
+                with self.lock:
+                    self.add_strike(when, optional(event[1], 0, 100), now)
+                return
             if kind != "obs_st" or serial != self.selected:
                 return
             obs = msg["obs"][0]
@@ -264,6 +332,11 @@ class Weather:
             self.observations += 1
             self.station = packet
             self.gauge.add(packet)
+            if packet["strikes"]:
+                self.add_strike(packet["time"], packet["strike_km"], now)
+            if packet["gust"] is not None:
+                self.gusts = [g for g in self.gusts if packet["time"]-g[0] < GUST_WINDOW]
+                self.gusts.append((packet["time"], packet["gust"]))
             self.udp = "Received"
             self.problem = None
 
@@ -293,7 +366,14 @@ class Weather:
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "EchoClockPi/" + VERSION})
                 with urllib.request.urlopen(req, timeout=10) as r:
-                    self.model = model_packet(json.loads(r.read(65536)), time.time())
+                    payload = json.loads(r.read(65536))
+                self.model = model_packet(payload, time.time())
+                if self.config["forecast"]:
+                    try:
+                        rows = forecast_hours(payload)
+                        self.hours, self.hours_time = rows, time.time()
+                    except (KeyError, TypeError, ValueError) as err:
+                        print("Forecast unavailable (" + type(err).__name__ + ").", flush=True)
                 if self.web != "Received":
                     print("Received regional weather for %s." % self.config["place"], flush=True)
                 self.web = "Received"
@@ -337,11 +417,21 @@ class Weather:
             if station:
                 weather.update(self.gauge.totals(now))
                 mm = station["rain_mm"]
+                gusts = [g for t, g in self.gusts if now-t < GUST_WINDOW]
+                weather["gust"] = max(gusts) if gusts and c["gusts"] else None
                 weather["rain_rate_in_hr"] = None if mm is None or now-station["time"]>120 else mm*60/25.4
             if model:
                 weather.update(code=model["code"], day=model["day"],
                                model_ttl=model["time"] + 3600 - now)
             out["weather"] = weather
+        out["forecast"] = out["lightning"] = None
+        if c["forecast"] and self.hours and now-self.hours_time < FORECAST_TTL:
+            out["forecast"] = outlook(self.hours, now)
+        recent = [s for s in self.strikes if now-s[0] < LIGHTNING_TTL]
+        if c["lightning"] and recent:
+            near = [km for _, km in recent if km is not None]
+            out["lightning"] = dict(nearest_km=min(near) if near else None,
+                                    ttl=max(t for t, _ in recent) + LIGHTNING_TTL - now)
         return out
 
 class Server(ThreadingHTTPServer):

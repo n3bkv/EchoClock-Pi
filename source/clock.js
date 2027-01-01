@@ -77,12 +77,14 @@ function tick() {
     var elapsed=(Date.now()-received)/1000;
     var state=(elapsed>=model.weather.ttl?"old":"ok")+(elapsed>=model.weather.model_ttl?"old":"ok");
     if(model.station && model.observation_age_s+elapsed>120) state+="oldRate";
+    if(model.lightning && elapsed>=model.lightning.ttl) state+="clear";
     if(state!==lastState) {lastState=state; renderWeather();}
   }
 }
 var sun='<circle cx="32" cy="32" r="14"/><path d="M32 3v8m0 42v8M3 32h8m42 0h8M12 12l5 5m30 30 5 5M12 52l5-5m30-30 5-5"/>';
 var moon='<path d="M50 45A25 25 0 0 1 23 7a25 25 0 1 0 27 38Z"/><path d="M44 8v12m-6-6h12M54 24v6m-3-3h6"/>';
 var cloud='<path stroke="var(--cool)" fill="#000" d="M18 48a12 12 0 1 1 2-24 17 17 0 0 1 33 4 10 10 0 0 1-3 20Z"/>';
+var bolt='<path d="M37 34L26 48h12l-9 13"/>';
 var drops='<path stroke="var(--cool)" d="M22 55l-2 5m14-5-2 5m14-5-2 5"/>';
 var thermometer='<path d="M22 37V14a8 8 0 1 1 16 0v23a13 13 0 1 1-16 0Z M30 22v26m16-33h8m-8 10h5"/><circle cx="30" cy="47" r="5" fill="currentColor"/>';
 function condition(w, regional) {
@@ -96,7 +98,7 @@ function condition(w, regional) {
   if(c<=48) return ["Fog",'<path stroke="var(--cool)" d="M6 20h42M15 32h43M6 44h42"/>'];
   if(c<=57) return ["Drizzle",cloud+drops];
   if((c>=71 && c<=77)||c===85||c===86) return ["Snow",cloud+'<path d="M23 57h.1M35 57h.1M47 57h.1"/>'];
-  if(c>=95) return ["Thunderstorms",cloud+'<path d="M37 34L26 48h12l-9 13"/>'];
+  if(c>=95) return ["Thunderstorms",cloud+bolt];
   return [c>=80?"Showers":"Rain",cloud+drops];
 }
 // The Pi reports degrees F, mph and inches. Convert only for display.
@@ -110,6 +112,16 @@ function rainAmount(n) {
   if(metric()) { n*=25.4; return (n>0 && n<0.05 ? "<0.1" : n.toFixed(1))+" mm"; }
   return (n>0 && n<0.005 ? "<0.01" : n.toFixed(2))+" in";
 }
+function gustText(w) {
+  // Mention gusts only when they stand out from the steady wind.
+  if(w.gust==null || w.gust-w.wind<5) return "";
+  return ", gusts "+windSpeed(w.gust).split(" ")[0];
+}
+function lightningText(km) {
+  if(km==null) return "Lightning nearby";
+  var n=Math.round(metric()?km:km*0.621371);
+  return "Lightning "+(n<1?"<1":n)+(metric()?" km":" mi");
+}
 function since(t) {
   var date=new Date(t*1000);
   try {
@@ -119,8 +131,9 @@ function since(t) {
   } catch(e) {return "since "+date.toLocaleTimeString();}
 }
 function showRain(w,valid,age) {
-  var one="",two="",note="";
+  var one="",two="",note="",f=valid && model.forecast,dry=true;
   if(valid && model.station) {
+    dry=!w.rain && !w.hail && !w.rain_recent;
     if(w.rain_rate_in_hr!=null && model.observation_age_s+age<=120) {
       one=rainAmount(w.rain_rate_in_hr)+"/hr";
     } else {
@@ -132,16 +145,26 @@ function showRain(w,valid,age) {
     if(w.rain_missing_minutes) note="* Partial total. "+w.rain_missing_minutes+" missing min.";
     else note="Rate from last minute. "+(w.rain_hour_in!=null?rainAmount(w.rain_hour_in)+" over the last hour.":"Total from received reports.");
   } else if(valid && w.rain_estimate_in!=null && w.rain_interval_seconds) {
+    dry=!w.rain_estimate_in;
     one="Est. rain";
     two=rainAmount(w.rain_estimate_in)+" / "+Math.round(w.rain_interval_seconds/60)+" min";
     note="Rain is an Open-Meteo estimate for the last reporting interval.";
   }
+  var forecast=!!(f && dry);
+  if(forecast) {
+    // The rain total moves to the settings panel while the forecast has the line.
+    note=(model.station && two?"Rain "+two+". ":"")+"Forecast by Open-Meteo.";
+    one=f.label+" "+(f.high==null?"":degrees(f.high)+"° / ")+degrees(f.low)+"°";
+    two=f.freezing?"Freezing overnight":(f.rain_chance==null?"":"Rain "+Math.round(f.rain_chance)+"%");
+  }
+  $("face").classList.toggle("forecast",forecast);
   $("rain").hidden=!one;
   $("face").classList.toggle("hasRain",!!one);
   $("rate").textContent=one;
   $("accum").hidden=!two;
   $("accum").textContent=two;
   $("rainInfo").textContent=note;
+  return forecast;
 }
 function renderWeather() {
   var w=model && model.weather, age=(Date.now()-received)/1000;
@@ -151,17 +174,19 @@ function renderWeather() {
   var station=valid && model.station;
   var localDry=station && w.rain_mm===0 && w.precip_type===0;
   var sky=regional && (!station || (!w.rain && !w.hail && !(localDry && w.code>=51)));
-  $("credit").hidden=$("license").hidden=!sky;
-  $("credit").textContent=station?"Sky by Open-Meteo":"Open-Meteo";
+  var forecast=showRain(w,valid,age);
+  $("credit").hidden=$("license").hidden=!sky && !forecast;
+  $("credit").textContent=!station?"Open-Meteo":(sky?(forecast?"Sky and forecast":"Sky"):"Forecast")+" by Open-Meteo";
   $("location").textContent=cfg.place+(station?(model.udp_port===50223?"  ·  Tempest via Node-RED":"  ·  Tempest UDP"):"")+(offline?"  ·  Pi offline":"");
-  showRain(w,valid,age);
   if(!valid) {
     $("waiting").textContent=(!offline && model && model.regional_status==="Contacting Open-Meteo")?"Checking weather…":"Weather unavailable";
   } else {
-    var wx=condition(w,sky);
+    var wx=condition(w,sky), strike=model.lightning && age<model.lightning.ttl;
+    if(strike) wx=[lightningText(model.lightning.nearest_km),cloud+bolt];
+    $("condition").classList.toggle("alert",!!strike);
     $("temperature").innerHTML=degrees(w.temp)+'°<small>'+(metric()?'C':'F')+'</small>';
     $("condition").textContent=wx[0]; $("icon").innerHTML=wx[1];
-    $("wind").hidden=w.wind==null; $("speed").textContent=w.wind==null?"":windSpeed(w.wind);
+    $("wind").hidden=w.wind==null; $("speed").textContent=w.wind==null?"":windSpeed(w.wind)+gustText(w);
   }
   var info="Waiting for the Pi";
   if(model) {

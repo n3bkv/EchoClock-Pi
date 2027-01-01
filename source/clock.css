@@ -56,3 +56,7 @@ h1{margin:0;font-size:1.3em;font-weight:600}
 
 #panel .notes{font-size:.74em;line-height:1.33}
 #sensorInfo{color:#b2cddd}
+
+#condition.alert{color:var(--amber)}
+#face.forecast #rain svg{display:none}
+#face.forecast #rate{color:var(--label)}

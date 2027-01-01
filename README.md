@@ -1,10 +1,10 @@
 # EchoClock-Pi
 
-![Echo Clock in day mode with simulated weather readings](docs/day.png)
+![Echo Clock showing today's forecast with simulated weather readings](docs/forecast.png)
 
 Turn an **Echo Show into a full-screen bedside clock** with local weather, served by a Raspberry Pi on your own network. The large digits dim to warm amber at night. Weather comes from Open-Meteo or from your own Tempest station.
 
-**Version 1.3.0** · Raspberry Pi OS · Python 3.8 or later · No extra packages · [MIT license](LICENSE)
+**Version 1.4.0** · Raspberry Pi OS · Python 3.8 or later · No extra packages · [MIT license](LICENSE)
 
 [Download the source ZIP](https://github.com/n3bkv/EchoClock-Pi/archive/refs/heads/main.zip) · [Releases](https://github.com/n3bkv/EchoClock-Pi/releases) · [Report an issue](https://github.com/n3bkv/EchoClock-Pi/issues)
 
@@ -15,6 +15,8 @@ The Pi hosts a small web page and the Show opens it in the Silk browser. No Alex
 - Large clock and date with 12 or 24 hour time
 - Automatic day and night colors on a schedule you set
 - Temperature, sky conditions, wind and rain
+- Forecast high, low and chance of rain, with a note on freezing nights
+- Lightning distance and wind gusts from a Tempest station
 - US or metric units, with wind in mph, km/h, m/s or knots
 - Optional live readings from a Tempest station over local UDP, with no Tempest login
 - Station selection by **ST-** serial number, even when several hubs share the network
@@ -87,6 +89,9 @@ Edit `settings.json` before a trial or first install. Once the service is instal
 | `latitude`, `longitude` | Decimal coordinates for Open-Meteo. Approximate values are fine. |
 | `units` | `us` for °F and inches or `metric` for °C and millimeters |
 | `wind_unit` | `auto`, `mph`, `km/h`, `m/s` or `kt`. Auto uses mph with US units and km/h with metric. |
+| `forecast` | `true` to show the forecast when it is dry. Needs `open_meteo`. |
+| `lightning` | `true` to show recent lightning from your Tempest |
+| `gusts` | `true` to show wind gusts from your Tempest |
 | `night_start`, `night_end` | Night hours as whole numbers from 0 to 23 |
 | `open_meteo` | `true` for regional weather. `false` for local station data only. |
 | `tempest_udp` | `true` to listen for a Tempest station |
@@ -114,7 +119,7 @@ Wind can be set separately. For example, use `metric` with `mph` for °C, millim
 
 ## Using the clock
 
-<img align="right" width="380" src="docs/night.png" alt="Echo Clock in night mode with dim amber digits">
+<img align="right" width="380" src="docs/bedtime.png" alt="Echo Clock in night mode showing tomorrow's forecast in dim amber">
 
 Tap the large time to open the settings panel. Choose **Auto**, **Day** or **Night**, switch between 12 and 24 hour time or turn the silent loop on and off. These choices are remembered in that browser.
 
@@ -123,6 +128,20 @@ Auto mode dims the page during your night hours. The Show still controls its own
 The footer names the active weather source. The settings panel shows the selected sensor and the age of its latest report.
 
 <br clear="right">
+
+## Forecast, lightning and gusts
+
+These are on by default. Set `forecast`, `lightning` or `gusts` to `false` to turn one off.
+
+**Forecast.** When it's dry, the line under the weather shows today's high, low and chance of rain. At 6 PM it changes to tomorrow. If the temperature is expected to reach freezing before 9 AM, the evening and overnight display shows **Tonight** with the low instead. The chance of rain for today covers the hours still ahead. Forecasts come from Open-Meteo and need `open_meteo` set to `true`.
+
+When it rains, the rain line returns. It stays until your Tempest has been dry for 30 minutes.
+
+![Echo Clock showing lightning distance, wind gusts and rain with simulated readings](docs/storm.png)
+
+**Lightning.** When your Tempest detects a strike, its distance replaces the sky conditions. The clock shows the nearest strike of the last 15 minutes and clears 15 minutes after the last one. **This is for information only. Do not rely on it for safety.**
+
+**Gusts.** The strongest gust of the last 10 minutes appears when it is at least 5 mph above the current wind.
 
 ## Add a Tempest station
 
@@ -139,6 +158,8 @@ Only the selected sensor is displayed. If its reports stop for five minutes, the
 
 ### Reading the rain line
 
+The rain line appears when it's raining or when the forecast is off or unavailable. In dry weather, tap the time to see the rain total in the settings panel.
+
 - **Rain rate** projects the last minute of rain to an hourly rate. It can jump quickly.
 - **Since** totals the reports received in this session. It resets at local midnight or when the clock restarts. An asterisk marks missing minutes.
 - **Est. rain** is Open-Meteo's modeled amount, shown when no station reading is available.
@@ -153,6 +174,8 @@ In `auto` mode the clock can usually share UDP 50222 with other listeners on the
 2. In Node-RED, choose **Menu → Import** and select [Node-RED-Tempest-relay.json](examples/Node-RED-Tempest-relay.json). Import it into the flow that already receives Tempest data.
 3. Wire the output of your existing Tempest UDP input to **Copy Tempest observations for clock**. Leave the original wires in place, then deploy.
 
+If you imported the relay before version 1.4.0, import it again to see lightning as it happens. The older flow still works, with lightning updated once a minute.
+
 The footer changes to **Tempest via Node-RED**. The relay sends to `127.0.0.1` on UDP 50223, so Node-RED must run on the same Pi. A container needs host networking.
 
 ## Troubleshooting
@@ -163,6 +186,7 @@ The footer changes to **Tempest via Node-RED**. The relay sends to `127.0.0.1` o
 | Page opens on a computer but not the Show | Check guest Wi-Fi isolation, access point isolation and VLAN rules between the Show and the Pi. |
 | Weather unavailable | Check the Pi's internet access and clock. Open `/status` on the clock's address for details. |
 | Tempest never appears | Run `check_stations.py`. Confirm the serial and that the hub and Pi share a broadcast network. |
+| No forecast | Set `forecast` and `open_meteo` to `true`. The rain line replaces the forecast during rain and for 30 minutes afterward. |
 | Stale or future observation | Correct the date and time on the Pi. |
 | Silk closes or ads return | Tap the time and confirm **Silent loop playing**. The loop is a best-effort workaround. Amazon controls when Silk closes. |
 | Doorbell alerts change | Turn the loop off and test again. If needed, close Silk and compare. |
@@ -184,11 +208,11 @@ sudo systemctl daemon-reload
 sudo rm -rf /opt/echo-clock
 ```
 
-To update, run `git pull` in the project folder and then `sudo bash install.sh`. To remove everything, also delete `/etc/echo-clock.json` and the project folder.
+To update, run `git pull` in the project folder and then `sudo bash install.sh`. Reload the page in Silk afterward. To remove everything, also delete `/etc/echo-clock.json` and the project folder.
 
 ## Developer checks
 
-The tests use Python's standard library and made-up sensors. They cover settings, units, station isolation, rain totals, the web server and the relay port.
+The tests use Python's standard library and made-up sensors. They cover settings, units, station isolation, rain totals, forecasts, lightning, gusts, the web server and the relay port.
 
 ```bash
 python3 -B tests/check.py
