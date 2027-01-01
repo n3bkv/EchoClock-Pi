@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A small, read-only LAN clock. Raspberry Pi OS, Python 3.8+, stdlib only."""
 import argparse
+from datetime import datetime
 import ipaddress
 import json
 import math
@@ -10,11 +11,12 @@ import re
 import socket
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
 BASE = Path(__file__).resolve().parent
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 LAN = tuple(ipaddress.ip_network(n) for n in
             ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -27,6 +29,18 @@ FORECAST_TTL = 6*3600
 LIGHTNING_TTL = 15*60
 GUST_WINDOW = 10*60
 RAIN_HOLD = 30*60       # Keep the rain line up between showers.
+
+RAIN_TIMING_MIN = 30    # Lowest percent chance worth a time.
+ALERT_POLL = 120
+ALERT_HOLD = 6*3600     # Keep a dated alert this long if the internet drops.
+ALERT_HOLD_OPEN = 30*60 # The same for an alert with no end time.
+# Rough boxes around the states and territories the National Weather Service covers.
+NWS_AREAS = ((24, 50, -125, -66), (51, 72, -180, -129), (51, 54, 172, 180), (18, 23, -161, -154),
+             (17, 19, -68, -64), (13, 21, 144, 147), (-15, -10, -172, -168))
+# Updates to these warnings can arrive named as statements.
+VTEC_WARNINGS = {"TO.W": "Tornado Warning", "SV.W": "Severe Thunderstorm Warning",
+                 "FF.W": "Flash Flood Warning", "FL.W": "Flood Warning"}
+URGENT = ("Evacuation Immediate", "Civil Emergency Message")
 
 WIND_UNITS = ("mph", "km/h", "m/s", "kt")
 
@@ -60,6 +74,10 @@ def load_config(path):
     # Display extras added in 1.4.0. Older settings files get them switched on.
     for key in ("forecast", "lightning", "gusts"):
         if not isinstance(c.setdefault(key, True), bool):
+            raise ValueError(key + " must be true or false")
+    # Added in 1.5.0. With open_meteo off, alerts stay off until asked for.
+    for key, default in (("alerts", c["open_meteo"]), ("rain_timing", True), ("moon_phase", True)):
+        if not isinstance(c.setdefault(key, default), bool):
             raise ValueError(key + " must be true or false")
     c.setdefault("tempest_mode", "auto")
     if c["tempest_mode"] not in ("auto", "relay"):
@@ -166,15 +184,23 @@ def forecast_hours(payload):
     return rows
 
 def outlook(rows, now):
-    """One line of forecast: today, tomorrow or a freezing night."""
+    """One line of forecast: today, tonight when rain or a freeze is coming, or tomorrow."""
     hour = time.localtime(now).tm_hour
     if hour >= EVENING or hour < 6:
         # The night runs until 9 AM.
         y, m, d = time.localtime(now)[:3]
         end = time.mktime((y, m, d + (hour >= EVENING), 9, 0, 0, 0, 0, -1))
         night = [temp for t, temp, _ in rows if now-3600 < t <= end]
-        if len(night) >= 3 and min(night) <= 32:
-            return dict(label="Tonight", high=None, low=min(night), rain_chance=None, freezing=True)
+        ahead = [(t, chance) for t, _, chance in rows if now < t <= end and chance is not None]
+        freezing = len(night) >= 3 and min(night) <= 32
+        if not freezing:
+            # Later rain belongs to tomorrow's line, which gives its own hour.
+            ahead = [row for row in ahead if hour >= EVENING and local_day(row[0]) == local_day(now)]
+        chance = max((c for _, c in ahead), default=0)
+        wet = chance >= RAIN_TIMING_MIN
+        if len(night) >= 3 and (freezing or wet):
+            return dict(label="Tonight", high=None, low=min(night), rain_chance=chance if wet else None,
+                        rain_at=next(t for t, c in ahead if c == chance) if wet else None, freezing=freezing)
     day = local_day(now)
     label = "Today"
     if hour >= EVENING:
@@ -188,8 +214,68 @@ def outlook(rows, now):
     temps = [row[1] for row in chosen]
     # Today's rain chance covers the hours still ahead.
     chances = [row[2] for row in chosen if row[2] is not None and row[0] > now-3600]
+    chance = max(chances) if chances else None
+    # The first hour at the highest chance, when it is still ahead.
+    rain_at = None
+    if chance is not None and chance >= RAIN_TIMING_MIN:
+        peak = next(t for t, _, c in chosen if c == chance and t > now-3600)
+        rain_at = peak if peak > now else None
     return dict(label=label, high=max(temps), low=min(temps),
-                rain_chance=max(chances) if chances else None, freezing=False)
+                rain_chance=chance, rain_at=rain_at, freezing=False)
+
+def moon_phase(now):
+    """Phase from 0 to 1. New is 0 and full is 0.5. Meeus, Astronomical Algorithms, chapter 48."""
+    t = (now/86400 + 2440587.5 - 2451545) / 36525
+    d = 297.8501921 + 445267.1114034*t
+    sun = math.radians(357.5291092 + 35999.0502909*t)
+    moon = math.radians(134.9633964 + 477198.8675055*t)
+    r = math.radians(d)
+    angle = (d + 6.289*math.sin(moon) - 2.1*math.sin(sun) + 1.274*math.sin(2*r-moon) +
+             0.658*math.sin(2*r) + 0.214*math.sin(2*moon) + 0.11*math.sin(r))
+    return angle % 360 / 360
+
+def nws_covers(c):
+    return any(a <= c["latitude"] <= b and w <= c["longitude"] <= e for a, b, w, e in NWS_AREAS)
+
+def alert_url(c):
+    point = "%s,%s" % (round(c["latitude"], 4), round(c["longitude"], 4))
+    return "https://api.weather.gov/alerts/active?" + urllib.parse.urlencode({"point": point}, safe=",")
+
+def epoch(text):
+    return None if not text else datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+
+def alert_rows(payload, now):
+    """Warnings and advisories, most serious first. Watches and statements are skipped."""
+    rows = []
+    for feature in payload["features"]:
+        try:
+            p = feature["properties"]
+            event = p["event"]
+            if p.get("status") != "Actual" or p.get("messageType") == "Cancel":
+                continue
+            codes = re.findall(r"/O\.([A-Z]{3})\.[A-Z]{4}\.([A-Z]{2}\.[A-Z])\.",
+                               " ".join((p.get("parameters") or {}).get("VTEC") or []))
+            live = [code for action, code in codes if action not in ("CAN", "EXP", "UPG")]
+            if codes and not live:
+                continue
+            if event.endswith("Statement"):
+                event = next((VTEC_WARNINGS[code] for code in live if code in VTEC_WARNINGS), event)
+            urgent = event in URGENT
+            if not urgent and not event.endswith((" Warning", " Advisory")):
+                continue
+            if not re.fullmatch(r"[A-Za-z0-9 /'-]{1,60}", event):
+                continue
+            ends, expires = epoch(p.get("ends")), epoch(p.get("expires"))
+            hide = ends or expires or now + ALERT_HOLD_OPEN
+            if hide <= now:
+                continue
+            onset = epoch(p.get("onset")) or now
+            severity = {"Extreme": 0, "Severe": 1, "Moderate": 2, "Minor": 3}.get(p.get("severity"), 4)
+            rank = (not urgent, event.endswith(" Advisory"), severity, onset > now, hide)
+            rows.append(dict(event=event, onset=onset, ends=ends, hide=hide, rank=rank))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return sorted(rows, key=lambda row: row["rank"])
 
 def model_packet(payload, now):
     a = payload["current"]
@@ -212,6 +298,8 @@ class Weather:
         self.gauge = RainLog()
         self.hours, self.hours_time = [], 0
         self.strikes, self.gusts = [], []
+        self.alerts, self.alerts_time = [], 0
+        self.alerts_status = "Waiting" if config["alerts"] else "Disabled"
         self.selected = config["tempest_serial"]
         self.sensors = {}
         for sid in (self.selected, *config["tempest_names"]):
@@ -229,6 +317,11 @@ class Weather:
         for flag, job in (("tempest_udp", self.listen), ("open_meteo", self.poll)):
             if self.config[flag]:
                 threading.Thread(target=job, daemon=True).start()
+        if self.config["alerts"]:
+            if nws_covers(self.config):
+                threading.Thread(target=self.poll_alerts, daemon=True).start()
+            else:
+                self.alerts_status = "Outside the United States"
 
     def open_socket(self):
         if self.config.get("tempest_mode", "auto") == "auto":
@@ -385,6 +478,50 @@ class Weather:
                 self.web = message
                 time.sleep(180)
 
+    def fetch_alerts(self):
+        req = urllib.request.Request(alert_url(self.config), headers={
+            "User-Agent": "EchoClockPi/" + VERSION + " (https://github.com/n3bkv/EchoClock-Pi)",
+            "Accept": "application/geo+json"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            payload = json.loads(r.read(4*1024*1024))
+        now = time.time()
+        rows = alert_rows(payload, now)
+        with self.lock:
+            self.alerts, self.alerts_time = rows, now
+
+    def poll_alerts(self):
+        while True:
+            wait = ALERT_POLL
+            try:
+                self.fetch_alerts()
+                message = "Received"
+            except urllib.error.HTTPError as err:
+                message = "Unavailable (HTTP %d)" % err.code
+                if err.code in (400, 404):
+                    wait = 3600
+            except Exception as err:
+                message = "Unavailable (" + type(err).__name__ + ")"
+            if message != self.alerts_status:
+                print("Weather alerts: " + message + ".", flush=True)
+            self.alerts_status = message
+            time.sleep(wait)
+
+    def current_alert(self, now):
+        rows = []
+        for row in self.alerts:
+            hold = ALERT_HOLD if row["ends"] else ALERT_HOLD_OPEN
+            hide = min(row["hide"], self.alerts_time + hold)
+            if hide > now:
+                rows.append((row, hide))
+        if not rows:
+            return None
+        row, hide = rows[0]
+        others = []
+        for other, _ in rows[1:]:
+            if other["event"] != row["event"] and other["event"] not in others:
+                others.append(other["event"])
+        return dict(event=row["event"], onset=row["onset"], ends=row["ends"], ttl=hide-now, others=others)
+
     def snapshot(self, now):
         with self.lock:
             return self._snapshot(now)
@@ -427,6 +564,15 @@ class Weather:
         out["forecast"] = out["lightning"] = None
         if c["forecast"] and self.hours and now-self.hours_time < FORECAST_TTL:
             out["forecast"] = outlook(self.hours, now)
+            if out["forecast"] and not c["rain_timing"]:
+                out["forecast"]["rain_at"] = None
+        out["alert"] = self.current_alert(now) if c["alerts"] else None
+        out["alerts_status"] = self.alerts_status
+        # What the page can offer to show. Each screen may hide any of these for itself.
+        out["features"] = dict(forecast=c["forecast"] and c["open_meteo"], alerts=c["alerts"] and nws_covers(c),
+                               lightning=c["lightning"] and c["tempest_udp"],
+                               gusts=c["gusts"] and c["tempest_udp"], moon=c["moon_phase"])
+        out["moon"] = dict(phase=round(moon_phase(now), 4), south=c["latitude"] < 0) if c["moon_phase"] else None
         recent = [s for s in self.strikes if now-s[0] < LIGHTNING_TTL]
         if c["lightning"] and recent:
             near = [km for _, km in recent if km is not None]

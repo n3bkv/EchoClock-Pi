@@ -2,7 +2,7 @@
 "use strict";
 var $ = function (id) { return document.getElementById(id); };
 var audio = $("quiet"), panel = $("panel"), started = false, wantLoop = true, hasFailed = false;
-var wasPlaying = false, toastTimer, closeTimer, lastMinute = "", clockFmt, dateFmt;
+var wasPlaying = false, toastTimer, closeTimer, lastMinute = "", clockFmt, dateFmt, shortFmt, today="";
 // The browser time zone applies until the Pi sends its settings.
 var cfg = {place:"",night_start:22,night_end:7};
 var model = null, received = 0, offline = false, counter = 0, lastState = "";
@@ -10,6 +10,25 @@ function stored(key, fallback) { try {return localStorage.getItem("clock."+key) 
 function save(key, v) { try {localStorage.setItem("clock."+key,v);} catch(e) {} }
 var mode = stored("mode","auto"), h24 = stored("hours","12") === "24";
 wantLoop = stored("loop","yes") === "yes";
+var levels=[10,15,20,25,30,40,50,60,70,80,90,100], level=levels.indexOf(Number(stored("night","40"))), adjusting=false, adjustTimer;
+if(level<0) level=levels.indexOf(40);
+// Choices on the More page stay in this browser. The Pi supplies the defaults.
+var extras=["forecast","alerts","lightning","gusts","moon"], winds={mph:"mph",kmh:"km/h",ms:"m/s",kt:"kt"};
+function forget(key) { try {localStorage.removeItem("clock."+key);} catch(e) {} }
+function pick(key, allowed, fallback) { var v=stored(key,""); return allowed.indexOf(v)>=0?v:fallback; }
+function units() { return pick("units",["us","metric"],cfg.units==="metric"?"metric":"us"); }
+function windUnit() {
+  var theirs=cfg.wind_unit || "mph", usual={us:"mph",metric:"km/h"};
+  // Follow a changed unit system unless a wind unit was chosen here or on the Pi.
+  return pick("wind",["mph","km/h","m/s","kt"],theirs===usual[cfg.units]?usual[units()]:theirs);
+}
+function nightHour(key) {
+  var v=stored(key,""), n=Number(v);
+  return v!=="" && n>=0 && n<=23 && n%1===0 ? n : (key==="from"?cfg.night_start:cfg.night_end);
+}
+function nightColor() { return pick("color",["amber","red","white"],"amber"); }
+function offered(key) { return !!(model && model.features && model.features[key]); }
+function shown(key) { return offered(key) && stored("show."+key,"yes")==="yes"; }
 function resize() { $("face").style.fontSize = Math.min(window.innerHeight / 100, window.innerWidth / 200) + "px"; }
 function notify(message) {
   clearTimeout(toastTimer); $("message").textContent = message; $("message").hidden = false;
@@ -19,8 +38,40 @@ function formatters() {
   try {
     clockFmt = new Intl.DateTimeFormat("en-GB",{timeZone:cfg.time_zone,hour:"2-digit",minute:"2-digit",hour12:false});
     dateFmt = new Intl.DateTimeFormat("en-US",{timeZone:cfg.time_zone,weekday:"long",month:"long",day:"numeric"});
-  } catch(e) { clockFmt = dateFmt = null; }
+    shortFmt = new Intl.DateTimeFormat("en-US",{timeZone:cfg.time_zone,weekday:"short",month:"short",day:"numeric"});
+  } catch(e) { clockFmt = dateFmt = shortFmt = null; }
   lastMinute = "";
+}
+var warningSign='<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 4 30 28H2ZM16 13v7m0 4v.1"/></svg>';
+var alertShown=false;
+function currentAlert() {
+  var a=model && model.alert;
+  return a && shown("alerts") && (Date.now()-received)/1000<a.ttl ? a : null;
+}
+function hourText(t, withDay) {
+  // "6 PM", "6:45 PM" or "18:45". Times 18 hours away or more also name the day.
+  var d=new Date(t*1000), far=withDay && d-Date.now()>=64800e3;
+  try {
+    var text=new Intl.DateTimeFormat(h24?"en-GB":"en-US",{timeZone:cfg.time_zone,hour:h24?"2-digit":"numeric",minute:"2-digit",hour12:!h24}).format(d);
+    if(!h24) text=text.replace(":00","").replace(/\s+/g," ");
+    else text=text.replace(/^24/,"00");
+    return (far?new Intl.DateTimeFormat("en-US",{timeZone:cfg.time_zone,weekday:"short"}).format(d)+" ":"")+text;
+  } catch(e) { return ""; }
+}
+function alertText(a) {
+  var t=a.onset*1000>Date.now()+60000?" from "+hourText(a.onset,true):(a.ends?" until "+hourText(a.ends,true):"");
+  return a.event+t;
+}
+function showTop() {
+  // An alert takes the top line. The date moves to the footer.
+  var a=currentAlert(), top=$("date");
+  alertShown=!!a;
+  top.classList.toggle("alert",alertShown);
+  if(a) { top.innerHTML=warningSign; top.appendChild(document.createTextNode(alertText(a))); }
+  else top.textContent=today;
+  $("alertCredit").hidden=!a;
+  $("alertInfo").hidden=!(a && a.others.length);
+  $("alertInfo").textContent=a && a.others.length?"Also in effect or coming: "+a.others.join(", "):"";
 }
 // Each figure is a single centerline, so width and spacing stay consistent across Silk fonts.
 var figures = [
@@ -66,13 +117,14 @@ function tick() {
   } else { date=d.toDateString(); }
   var key=date+"/"+h+"/"+m;
   if (key !== lastMinute) {
-    var a=cfg.night_start,b=cfg.night_end;
+    var a=nightHour("from"),b=nightHour("to");
     var night=a>b ? (h>=a || h<b) : (h>=a && h<b);
-    document.body.classList.toggle("night", mode==="night" || (mode==="auto" && night));
-    $("date").textContent=date;
+    document.body.classList.toggle("night", adjusting || mode==="night" || (mode==="auto" && night));
+    today=date; showTop();
     draw((h24?("0"+h).slice(-2):String(h%12||12))+":"+("0"+m).slice(-2), h24?"":(h>=12?"PM":"AM"));
     lastMinute=key;
   }
+  if(alertShown && !currentAlert()) renderWeather();
   if(model && model.weather) {
     var elapsed=(Date.now()-received)/1000;
     var state=(elapsed>=model.weather.ttl?"old":"ok")+(elapsed>=model.weather.model_ttl?"old":"ok");
@@ -83,6 +135,14 @@ function tick() {
 }
 var sun='<circle cx="32" cy="32" r="14"/><path d="M32 3v8m0 42v8M3 32h8m42 0h8M12 12l5 5m30 30 5 5M12 52l5-5m30-30 5-5"/>';
 var moon='<path d="M50 45A25 25 0 0 1 23 7a25 25 0 1 0 27 38Z"/><path d="M44 8v12m-6-6h12M54 24v6m-3-3h6"/>';
+function moonIcon() {
+  // The lit part of the moon as seen from this half of the world.
+  var info=model && model.moon;
+  if(!info || !shown("moon")) return moon;
+  var p=info.phase, wane=p>0.5, q=wane?1-p:p, x=Math.cos(2*Math.PI*q), lit="";
+  if(q>=0.02) lit='<path fill="currentColor" stroke="none" d="M32 10A22 22 0 0 1 32 54A'+(Math.abs(x)*22).toFixed(2)+' 22 0 0 '+(x>0?0:1)+' 32 10Z"'+(wane!==info.south?' transform="translate(64 0) scale(-1 1)"':'')+'/>';
+  return '<circle cx="32" cy="32" r="22" stroke-width="2" opacity=".5"/>'+lit;
+}
 var cloud='<path stroke="var(--cool)" fill="#000" d="M18 48a12 12 0 1 1 2-24 17 17 0 0 1 33 4 10 10 0 0 1-3 20Z"/>';
 var bolt='<path d="M37 34L26 48h12l-9 13"/>';
 var drops='<path stroke="var(--cool)" d="M22 55l-2 5m14-5-2 5m14-5-2 5"/>';
@@ -92,8 +152,8 @@ function condition(w, regional) {
   if (w.rain) return ["Rain",cloud+drops];
   var c=w.code;
   if(!regional || c==null) return [w.humidity==null?"Outside":Math.round(w.humidity)+"% humidity",thermometer];
-  if(c<=1) return [w.day?"Sunny":"Clear",w.day?sun:moon];
-  if(c===2) return ["Partly cloudy",'<g transform="translate(0 -1) scale(.68)">'+(w.day?sun:moon)+'</g><g transform="translate(4 12) scale(.92)">'+cloud+'</g>'];
+  if(c<=1) return [w.day?"Sunny":"Clear",w.day?sun:moonIcon()];
+  if(c===2) return ["Partly cloudy",'<g transform="translate(0 -1) scale(.68)">'+(w.day?sun:moonIcon())+'</g><g transform="translate(4 12) scale(.92)">'+cloud+'</g>'];
   if(c===3) return ["Overcast",cloud];
   if(c<=48) return ["Fog",'<path stroke="var(--cool)" d="M6 20h42M15 32h43M6 44h42"/>'];
   if(c<=57) return ["Drizzle",cloud+drops];
@@ -102,10 +162,10 @@ function condition(w, regional) {
   return [c>=80?"Showers":"Rain",cloud+drops];
 }
 // The Pi reports degrees F, mph and inches. Convert only for display.
-function metric() { return cfg.units==="metric"; }
+function metric() { return units()==="metric"; }
 function degrees(f) { return Math.round(metric()?(f-32)/1.8:f)+0; }
 function windSpeed(mph) {
-  var unit=cfg.wind_unit || "mph", factor={"km/h":1.609344,"m/s":0.44704,"kt":0.868976}[unit] || 1;
+  var unit=windUnit(), factor={"km/h":1.609344,"m/s":0.44704,"kt":0.868976}[unit] || 1;
   return Math.round(mph*factor)+" "+unit;
 }
 function rainAmount(n) {
@@ -114,7 +174,7 @@ function rainAmount(n) {
 }
 function gustText(w) {
   // Mention gusts only when they stand out from the steady wind.
-  if(w.gust==null || w.gust-w.wind<5) return "";
+  if(!shown("gusts") || w.gust==null || w.gust-w.wind<5) return "";
   return ", gusts "+windSpeed(w.gust).split(" ")[0];
 }
 function lightningText(km) {
@@ -131,7 +191,7 @@ function since(t) {
   } catch(e) {return "since "+date.toLocaleTimeString();}
 }
 function showRain(w,valid,age) {
-  var one="",two="",note="",f=valid && model.forecast,dry=true;
+  var one="",two="",note="",f=valid && shown("forecast") && model.forecast,dry=true;
   if(valid && model.station) {
     dry=!w.rain && !w.hail && !w.rain_recent;
     if(w.rain_rate_in_hr!=null && model.observation_age_s+age<=120) {
@@ -155,7 +215,7 @@ function showRain(w,valid,age) {
     // The rain total moves to the settings panel while the forecast has the line.
     note=(model.station && two?"Rain "+two+". ":"")+"Forecast by Open-Meteo.";
     one=f.label+" "+(f.high==null?"":degrees(f.high)+"° / ")+degrees(f.low)+"°";
-    two=f.freezing?"Freezing overnight":(f.rain_chance==null?"":"Rain "+Math.round(f.rain_chance)+"%");
+    two=f.freezing?(f.rain_chance==null?"Freezing overnight":"Freezing, rain "+Math.round(f.rain_chance)+"%"):(f.rain_chance==null?"":"Rain "+Math.round(f.rain_chance)+"%"+(f.rain_at && f.rain_at*1000>Date.now()?" around "+hourText(f.rain_at):""));
   }
   $("face").classList.toggle("forecast",forecast);
   $("rain").hidden=!one;
@@ -177,11 +237,12 @@ function renderWeather() {
   var forecast=showRain(w,valid,age);
   $("credit").hidden=$("license").hidden=!sky && !forecast;
   $("credit").textContent=!station?"Open-Meteo":(sky?(forecast?"Sky and forecast":"Sky"):"Forecast")+" by Open-Meteo";
-  $("location").textContent=cfg.place+(station?(model.udp_port===50223?"  ·  Tempest via Node-RED":"  ·  Tempest UDP"):"")+(offline?"  ·  Pi offline":"");
+  showTop();
+  $("location").textContent=(alertShown && shortFmt?shortFmt.format(new Date())+"  ·  ":"")+cfg.place+(station?(model.udp_port===50223?"  ·  Tempest via Node-RED":"  ·  Tempest UDP"):"")+(offline?"  ·  Pi offline":"");
   if(!valid) {
     $("waiting").textContent=(!offline && model && model.regional_status==="Contacting Open-Meteo")?"Checking weather…":"Weather unavailable";
   } else {
-    var wx=condition(w,sky), strike=model.lightning && age<model.lightning.ttl;
+    var wx=condition(w,sky), strike=shown("lightning") && model.lightning && age<model.lightning.ttl;
     if(strike) wx=[lightningText(model.lightning.nearest_km),cloud+bolt];
     $("condition").classList.toggle("alert",!!strike);
     $("temperature").innerHTML=degrees(w.temp)+'°<small>'+(metric()?'C':'F')+'</small>';
@@ -219,7 +280,7 @@ function refresh() {
         cfg=data; formatters(); tick();
       }
       cfg=data; model=data; received=Date.now(); offline=false; lastState="";
-      renderWeather();
+      renderWeather(); if(!panel.hidden) syncMore();
     } catch(e) { fail(); }
   };
   req.onerror=req.ontimeout=fail;
@@ -265,14 +326,59 @@ function begin(){started=true; play(); fullscreen(false); tick();}
 function sync() {
   ["auto","day","night"].forEach(function(k){pressed(k,k===mode);});
   pressed("twentyfour",h24); pressed("twelve",!h24);
-  $("schedule").textContent="Auto dims "+cfg.night_start+":00 to "+cfg.night_end+":00. ";
-  mediaStatus(); lastMinute=""; tick(); if(model) renderWeather();
+  $("schedule").textContent=nightHour("from")===nightHour("to")?"Auto dimming is off. ":"Auto dims "+hourName(nightHour("from"))+" to "+hourName(nightHour("to"))+". ";
+  mediaStatus(); syncMore(); lastMinute=""; tick(); if(model) renderWeather();
 }
-function close(){panel.hidden=true;clearTimeout(closeTimer);tick();}
+function hourName(h) { return h24?("0"+h).slice(-2)+":00":(h%12||12)+(h>=12?" PM":" AM"); }
+function syncMore() {
+  var c=nightColor(), u=units(), w=windUnit(), gray=false;
+  $("from").textContent=hourName(nightHour("from")); $("to").textContent=hourName(nightHour("to"));
+  ["amber","red","white"].forEach(function(k){pressed(k,k===c);document.body.classList.toggle(k,k===c);});
+  ["us","metric"].forEach(function(k){pressed(k,k===u);});
+  Object.keys(winds).forEach(function(k){pressed(k,winds[k]===w);});
+  extras.forEach(function(k){pressed(k,shown(k)); $(k).disabled=!offered(k); if(model && !offered(k)) gray=true;});
+  var s=model && model.alerts_status;
+  $("about").textContent=(model?"Version "+model.version+(s && s!=="Disabled"?" · Alerts: "+s.charAt(0).toLowerCase()+s.slice(1):""):"Waiting for the Pi")+". Saved on this screen only."+(gray?" Gray items are not available from the Pi.":"");
+}
+function choose(key, value) { save(key,value); sync(); later(); }
+function turn(key, step) { choose(key,String((nightHour(key)+step+24)%24)); }
+function showPage(more) { $("morePage").hidden=!more; $("mainPage").hidden=more; }
+function showLevel() {
+  $("face").style.setProperty("--night-level",levels[level]/100);
+  $("level").textContent=levels[level]+"%";
+  $("dimmer").disabled=level===0; $("brighter").disabled=level===levels.length-1;
+}
+function setAdjusting(on, row) {
+  // Night colors show behind the control, even by day.
+  clearTimeout(adjustTimer); adjusting=on;
+  ["brightness","colors"].forEach(function(k){$(k).classList.toggle("live",on && k===row);});
+  panel.classList.toggle("adjusting",on); document.body.classList.toggle("adjusting",on);
+  if(on) adjustTimer=setTimeout(function(){setAdjusting(false);},4000);
+  lastMinute=""; tick();
+}
+function adjust(step) {
+  level=Math.max(0,Math.min(levels.length-1,level+step));
+  save("night",levels[level]); showLevel(); setAdjusting(true,"brightness");
+}
+function close(){panel.hidden=true;showPage(false);clearTimeout(closeTimer);setAdjusting(false);}
 function later(){clearTimeout(closeTimer);closeTimer=setTimeout(close,30000);}
 $("start").onclick=begin;
 $("clock").onclick=function(){panel.hidden=false;sync();later();};
-$("done").onclick=close;
+$("done").onclick=$("doneMore").onclick=close;
+$("more").onclick=function(){syncMore();showPage(true);};
+$("back").onclick=function(){showPage(false);};
+$("fromLess").onclick=function(){turn("from",-1);}; $("fromMore").onclick=function(){turn("from",1);};
+$("toLess").onclick=function(){turn("to",-1);}; $("toMore").onclick=function(){turn("to",1);};
+["amber","red","white"].forEach(function(k){$(k).onclick=function(){choose("color",k);setAdjusting(true,"colors");};});
+["us","metric"].forEach(function(k){$(k).onclick=function(){choose("units",k);};});
+Object.keys(winds).forEach(function(k){$(k).onclick=function(){choose("wind",winds[k]);};});
+extras.forEach(function(k){$(k).onclick=function(){choose("show."+k,shown(k)?"no":"yes");};});
+$("reset").onclick=function(){
+  ["from","to","color","units","wind"].concat(extras.map(function(k){return "show."+k;})).forEach(forget);
+  sync(); notify("Using the defaults from the Pi");
+};
+$("dimmer").onclick=function(){adjust(-1);};
+$("brighter").onclick=function(){adjust(1);};
 panel.addEventListener("click",function(e){ if(e.target===panel) close(); else if(!panel.hidden) later(); });
 document.addEventListener("keydown",function(e){if(e.key==="Escape") close();});
 $("full").onclick=function(){fullscreen(true);};
@@ -289,7 +395,7 @@ window.addEventListener("pageshow",resume);
 window.addEventListener("focus",resume);
 document.addEventListener("visibilitychange",resume);
 ["fullscreenchange","webkitfullscreenchange"].forEach(function(n){document.addEventListener(n,function(){resize();mediaStatus();});});
-resize(); formatters(); tick(); mediaStatus(); refresh();
+resize(); showLevel(); syncMore(); formatters(); tick(); mediaStatus(); refresh();
 setInterval(tick,1000);
 setInterval(refresh,10000);
 })();

@@ -4,7 +4,7 @@
 
 Turn an **Echo Show into a full-screen bedside clock** with local weather, served by a Raspberry Pi on your own network. The large digits dim to warm amber at night. Weather comes from Open-Meteo or from your own Tempest station.
 
-**Version 1.4.0** · Raspberry Pi OS · Python 3.8 or later · No extra packages · [MIT license](LICENSE)
+**Version 1.5.0** · Raspberry Pi OS · Python 3.8 or later · No extra packages · [MIT license](LICENSE)
 
 [Download the source ZIP](https://github.com/n3bkv/EchoClock-Pi/archive/refs/heads/main.zip) · [Releases](https://github.com/n3bkv/EchoClock-Pi/releases) · [Report an issue](https://github.com/n3bkv/EchoClock-Pi/issues)
 
@@ -13,9 +13,12 @@ The Pi hosts a small web page and the Show opens it in the Silk browser. No Alex
 ## Features
 
 - Large clock and date with 12 or 24 hour time
-- Automatic day and night colors on a schedule you set
+- On-screen settings saved separately on each Echo Show
+- Automatic day and night colors on a schedule you set, with adjustable night brightness
 - Temperature, sky conditions, wind and rain
-- Forecast high, low and chance of rain, with a note on freezing nights
+- Forecast high, low and chance of rain, with the likely hour and a note on freezing nights
+- National Weather Service warnings and advisories (United States only)
+- The moon drawn in its real phase
 - Lightning distance and wind gusts from a Tempest station
 - US or metric units, with wind in mph, km/h, m/s or knots
 - Optional live readings from a Tempest station over local UDP, with no Tempest login
@@ -86,14 +89,17 @@ Edit `settings.json` before a trial or first install. Once the service is instal
 | `port` | Web port from 1024 to 65535. The default is 8787. |
 | `place` | Location name shown on the clock |
 | `time_zone` | Name such as `America/New_York` or `Europe/London` |
-| `latitude`, `longitude` | Decimal coordinates for Open-Meteo. Approximate values are fine. |
+| `latitude`, `longitude` | Decimal coordinates for the forecast and weather alerts. Approximate values are fine for the forecast. Alerts can cover small areas, so use your actual location. |
 | `units` | `us` for °F and inches or `metric` for °C and millimeters |
 | `wind_unit` | `auto`, `mph`, `km/h`, `m/s` or `kt`. Auto uses mph with US units and km/h with metric. |
 | `forecast` | `true` to show the forecast when it is dry. Needs `open_meteo`. |
+| `rain_timing` | `true` to add the likely hour to the chance of rain |
+| `alerts` | `true` to show weather warnings and advisories (United States only) |
+| `moon_phase` | `true` to draw the real moon phase on clear and partly cloudy nights |
 | `lightning` | `true` to show recent lightning from your Tempest |
 | `gusts` | `true` to show wind gusts from your Tempest |
 | `night_start`, `night_end` | Night hours as whole numbers from 0 to 23 |
-| `open_meteo` | `true` for regional weather. `false` for local station data only. |
+| `open_meteo` | `true` for regional weather. `false` to turn it off. |
 | `tempest_udp` | `true` to listen for a Tempest station |
 | `tempest_serial` | Serial of your outdoor sensor, beginning with `ST-` |
 | `tempest_mode` | `auto` for hub broadcasts or `relay` for Node-RED |
@@ -119,23 +125,47 @@ Wind can be set separately. For example, use `metric` with `mph` for °C, millim
 
 ## Using the clock
 
-<img align="right" width="380" src="docs/bedtime.png" alt="Echo Clock in night mode showing tomorrow's forecast in dim amber">
+<img align="right" width="380" src="docs/moon.png" alt="Echo Clock in night mode with the moon phase and tomorrow's forecast in dim amber">
 
-Tap the large time to open the settings panel. Choose **Auto**, **Day** or **Night**, switch between 12 and 24 hour time or turn the silent loop on and off. These choices are remembered in that browser.
+Tap the large time to open the settings panel. Choose **Auto**, **Day** or **Night**, switch between 12 and 24 hour time, set the night brightness or turn the silent loop on and off. These choices are remembered in that browser.
 
-Auto mode dims the page during your night hours. The Show still controls its own backlight.
+Auto mode dims the page during your night hours. To change how dim it gets, use **−** and **+** next to **Night brightness**. The clock shows night colors behind the control while you adjust it. This dims everything on the page, including alerts.
+
+### More settings
+
+Tap **More** in the settings panel for these choices.
+
+![More settings page with night hours, night color, units, wind and display choices](docs/settings.png)
+
+| Choice | What it does |
+| --- | --- |
+| Night hours | When Auto starts and stops dimming. Set both to the same hour to turn dimming off. |
+| Night color | Amber, red or white |
+| Units | °F and inches or °C and millimeters |
+| Wind | mph, km/h, m/s or knots |
+| Show | Turns the forecast, alerts, lightning, gusts and moon on or off |
+
+These are saved on that screen only, so each Echo Show can look different. Your settings file supplies the defaults. **Use defaults** clears the choices on this page. An item turned off in the settings file is gray here. The bottom line shows the version and whether weather alerts are being received.
+
+The page cannot control the Show's backlight. If the black background still glows at night, lower the brightness or turn on adaptive brightness in the Show's own display settings.
 
 The footer names the active weather source. The settings panel shows the selected sensor and the age of its latest report.
 
 <br clear="right">
 
-## Forecast, lightning and gusts
+## Forecast, alerts and other extras
 
-These are on by default. Set `forecast`, `lightning` or `gusts` to `false` to turn one off.
+These are on by default. To turn one off, set `forecast`, `rain_timing`, `alerts`, `moon_phase`, `lightning` or `gusts` to `false`.
 
-**Forecast.** When it's dry, the line under the weather shows today's high, low and chance of rain. At 6 PM it changes to tomorrow. If the temperature is expected to reach freezing before 9 AM, the evening and overnight display shows **Tonight** with the low instead. The chance of rain for today covers the hours still ahead. Forecasts come from Open-Meteo and need `open_meteo` set to `true`.
+**Forecast.** When it's dry, the line under the weather shows today's high, low and chance of rain. At 6 PM it changes to tomorrow, unless something is coming sooner. A 30% or higher chance of rain before midnight shows **Tonight** with the overnight low and the rain chance, until that chance has passed. If the temperature is expected to reach freezing before 9 AM, **Tonight** shows the low with a freezing note and any rain chance. The chance of rain for today covers the hours still ahead. When the chance is 30% or more, the clock adds the hour when rain is most likely, such as **Rain 70% around 3 AM**. Forecasts come from Open-Meteo and need `open_meteo` set to `true`.
 
 When it rains, the rain line returns. It stays until your Tempest has been dry for 30 minutes.
+
+**Weather alerts.** An active National Weather Service warning or advisory takes the top line and the date moves to the footer. Watches and minor statements are skipped. If several are active, the clock shows the most serious one and lists the others in the settings panel. The clock checks every two minutes. Alerts make no sound and dim at night with the rest of the display. **Do not rely on them for safety. Keep a weather radio or phone alerts for that.**
+
+![Echo Clock showing a wind advisory on the top line with simulated data](docs/alert.png)
+
+**Moon.** On clear and partly cloudy nights, the moon is drawn in its current phase. It is flipped for the Southern Hemisphere. The clock calculates the phase itself. It does not show whether the moon is above the horizon.
 
 ![Echo Clock showing lightning distance, wind gusts and rain with simulated readings](docs/storm.png)
 
@@ -187,6 +217,7 @@ The footer changes to **Tempest via Node-RED**. The relay sends to `127.0.0.1` o
 | Weather unavailable | Check the Pi's internet access and clock. Open `/status` on the clock's address for details. |
 | Tempest never appears | Run `check_stations.py`. Confirm the serial and that the hub and Pi share a broadcast network. |
 | No forecast | Set `forecast` and `open_meteo` to `true`. The rain line replaces the forecast during rain and for 30 minutes afterward. |
+| No weather alerts | They appear only during an active warning or advisory. Tap the time, then **More**. The bottom line should say **Alerts: received**. |
 | Stale or future observation | Correct the date and time on the Pi. |
 | Silk closes or ads return | Tap the time and confirm **Silent loop playing**. The loop is a best-effort workaround. Amazon controls when Silk closes. |
 | Doorbell alerts change | Turn the loop off and test again. If needed, close Silk and compare. |
@@ -196,6 +227,7 @@ The footer changes to **Tempest via Node-RED**. The relay sends to `127.0.0.1` o
 - The clock serves plain HTTP without a login. It accepts private IPv4 clients only. **Keep it on your LAN and do not port-forward it.**
 - Anyone on that network can open `/status`, which includes your location name and station serials. Redact them before sharing logs or screenshots.
 - The Pi sends your configured coordinates to Open-Meteo every 15 minutes. No station data is sent. Set `open_meteo` to `false` to stop these requests.
+- In the United States, the Pi also sends those coordinates to the National Weather Service every two minutes to check for alerts. Set `alerts` to `false` to stop these requests.
 
 ## Update or remove
 
@@ -212,17 +244,17 @@ To update, run `git pull` in the project folder and then `sudo bash install.sh`.
 
 ## Developer checks
 
-The tests use Python's standard library and made-up sensors. They cover settings, units, station isolation, rain totals, forecasts, lightning, gusts, the web server and the relay port.
+The tests use Python's standard library and made-up sensors. They cover settings, units, screen options, station isolation, rain totals, forecasts, alerts, moon phases, lightning, gusts, the web server and the relay port.
 
 ```bash
 python3 -B tests/check.py
 ```
 
-[Tempest UDP reference](https://weatherflow.github.io/Tempest/api/udp/v171/) · [Open-Meteo](https://open-meteo.com/)
+[National Weather Service API](https://www.weather.gov/documentation/services-web-api) · [Tempest UDP reference](https://weatherflow.github.io/Tempest/api/udp/v171/) · [Open-Meteo](https://open-meteo.com/)
 
-Weather data by [Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Values are rounded and weather codes are shown as short labels. The free API is for noncommercial use.
+Weather data by [Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Values are rounded and weather codes are shown as short labels. The free API is for noncommercial use. Alerts come from the [National Weather Service](https://www.weather.gov/).
 
-EchoClock-Pi is an independent project unaffiliated with Amazon, Ring, WeatherFlow, Tempest or Open-Meteo.
+EchoClock-Pi is an independent project unaffiliated with Amazon, Ring, WeatherFlow, Tempest, Open-Meteo or the National Weather Service.
 
 ## License
 

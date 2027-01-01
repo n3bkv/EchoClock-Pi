@@ -21,15 +21,25 @@
   </section>
   <div id="waiting">Checking weather…</div>
   <div id="rain" hidden><svg viewBox="0 0 32 36" aria-hidden="true"><path d="M16 2C12 9 5 15 5 22a11 11 0 0 0 22 0C27 15 20 9 16 2ZM10 22q0 5 5 6"/></svg><span id="rate"></span><span id="accum"></span></div>
-  <div id="source"><span id="location"></span><a id="credit" href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer" hidden>Open-Meteo</a></div>
+  <div id="source"><span id="location"></span><a id="credit" href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer" hidden>Open-Meteo</a><span id="alertCredit" hidden>Alert by NWS</span></div>
 </main>
 <section id="panel" role="dialog" aria-modal="true" aria-label="Clock settings" hidden>
- <div class="options">
-   <header><h1>Clock settings</h1><button id="done" class="accent">Done</button></header>
+ <div class="options" id="mainPage">
+   <header><h1>Clock settings</h1><div><button id="more">More</button><button id="done" class="accent">Done</button></div></header>
    <div class="choice"><span>Display</span><div><button id="auto">Auto</button><button id="day">Day</button><button id="night">Night</button></div></div>
    <div class="choice"><span>Time</span><div><button id="twelve">12 hour</button><button id="twentyfour">24 hour</button></div></div>
    <div class="choice"><span>Silk</span><div><button id="loop">Silent loop</button><button id="full">Full screen</button></div></div>
-   <div class="notes"><div id="mediaInfo"></div><div id="weatherInfo"></div><div id="sensorInfo" hidden></div><div id="rainInfo"></div><span id="schedule"></span> <a id="license" href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer" hidden>Open-Meteo · rounded · CC BY 4.0</a></div>
+   <div class="choice" id="brightness"><span>Night brightness</span><div><button id="dimmer" aria-label="Dimmer">−</button><span id="level" role="status"></span><button id="brighter" aria-label="Brighter">+</button></div></div>
+   <div class="notes"><div id="mediaInfo"></div><div id="weatherInfo"></div><div id="sensorInfo" hidden></div><div id="alertInfo" hidden></div><div id="rainInfo"></div><span id="schedule"></span> <a id="license" href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer" hidden>Open-Meteo · rounded · CC BY 4.0</a></div>
+ </div>
+ <div class="options" id="morePage" hidden>
+   <header><h1>More settings</h1><div><button id="back">Back</button><button id="doneMore" class="accent">Done</button></div></header>
+   <div class="choice"><span>Night hours</span><div><button id="fromLess" aria-label="Start earlier">−</button><span class="value" id="from" role="status"></span><button id="fromMore" aria-label="Start later">+</button><span class="to">to</span><button id="toLess" aria-label="End earlier">−</button><span class="value" id="to" role="status"></span><button id="toMore" aria-label="End later">+</button></div></div>
+   <div class="choice" id="colors"><span>Night color</span><div><button id="amber">Amber</button><button id="red">Red</button><button id="white">White</button></div></div>
+   <div class="choice"><span>Units</span><div><button id="us">°F, in</button><button id="metric">°C, mm</button></div></div>
+   <div class="choice"><span>Wind</span><div><button id="mph">mph</button><button id="kmh">km/h</button><button id="ms">m/s</button><button id="kt">kt</button></div></div>
+   <div class="choice"><span>Show</span><div><button id="forecast">Forecast</button><button id="alerts">Alerts</button><button id="lightning">Lightning</button><button id="gusts">Gusts</button><button id="moon">Moon</button></div></div>
+   <div class="choice" id="footer"><div class="notes" id="about"></div><div><button id="reset">Use defaults</button></div></div>
  </div>
 </section>
 <div id="message" role="status" hidden></div>
