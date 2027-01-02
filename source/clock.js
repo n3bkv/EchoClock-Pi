@@ -50,7 +50,7 @@ function currentAlert() {
 }
 function hourText(t, withDay) {
   // "6 PM", "6:45 PM" or "18:45". Times 18 hours away or more also name the day.
-  var d=new Date(t*1000), far=withDay && d-Date.now()>=64800e3;
+  var d=new Date(t*1000), far=withDay && Math.abs(d-Date.now())>=64800e3;
   try {
     var text=new Intl.DateTimeFormat(h24?"en-GB":"en-US",{timeZone:cfg.time_zone,hour:h24?"2-digit":"numeric",minute:"2-digit",hour12:!h24}).format(d);
     if(!h24) text=text.replace(":00","").replace(/\s+/g," ");
@@ -147,15 +147,19 @@ var cloud='<path stroke="var(--cool)" fill="#000" d="M18 48a12 12 0 1 1 2-24 17 
 var bolt='<path d="M37 34L26 48h12l-9 13"/>';
 var drops='<path stroke="var(--cool)" d="M22 55l-2 5m14-5-2 5m14-5-2 5"/>';
 var thermometer='<path d="M22 37V14a8 8 0 1 1 16 0v23a13 13 0 1 1-16 0Z M30 22v26m16-33h8m-8 10h5"/><circle cx="30" cy="47" r="5" fill="currentColor"/>';
+function rainName(w) { return w.rain_level?w.rain_level+" rain":"Rain"; }
+// Open-Meteo's own levels, used when no station is reporting rain.
+var wetCodes={51:"Light drizzle",53:"Drizzle",55:"Heavy drizzle",56:"Freezing drizzle",57:"Freezing drizzle",61:"Light rain",63:"Moderate rain",65:"Heavy rain",66:"Freezing rain",67:"Freezing rain",80:"Light showers",81:"Showers",82:"Heavy showers"};
 function condition(w, regional) {
   if (w.hail) return ["Hail",cloud+drops];
-  if (w.rain) return ["Rain",cloud+drops];
+  if (w.rain) return [rainName(w),cloud+drops];
   var c=w.code;
   if(!regional || c==null) return [w.humidity==null?"Outside":Math.round(w.humidity)+"% humidity",thermometer];
   if(c<=1) return [w.day?"Sunny":"Clear",w.day?sun:moonIcon()];
   if(c===2) return ["Partly cloudy",'<g transform="translate(0 -1) scale(.68)">'+(w.day?sun:moonIcon())+'</g><g transform="translate(4 12) scale(.92)">'+cloud+'</g>'];
   if(c===3) return ["Overcast",cloud];
   if(c<=48) return ["Fog",'<path stroke="var(--cool)" d="M6 20h42M15 32h43M6 44h42"/>'];
+  if(wetCodes[c]) return [wetCodes[c],cloud+drops];
   if(c<=57) return ["Drizzle",cloud+drops];
   if((c>=71 && c<=77)||c===85||c===86) return ["Snow",cloud+'<path d="M23 57h.1M35 57h.1M47 57h.1"/>'];
   if(c>=95) return ["Thunderstorms",cloud+bolt];
@@ -190,19 +194,24 @@ function since(t) {
     return "since "+str;
   } catch(e) {return "since "+date.toLocaleTimeString();}
 }
+function striking(age) { return !!(shown("lightning") && model.lightning && age<model.lightning.ttl); }
 function showRain(w,valid,age) {
   var one="",two="",note="",f=valid && shown("forecast") && model.forecast,dry=true;
+  // A few missed reports rarely change the total, so only a larger gap gets an asterisk.
+  var missing=(w && w.rain_missing_minutes) || 0, partial=missing>5;
   if(valid && model.station) {
     dry=!w.rain && !w.hail && !w.rain_recent;
     if(w.rain_rate_in_hr!=null && model.observation_age_s+age<=120) {
       one=rainAmount(w.rain_rate_in_hr)+"/hr";
+      // Lightning takes the conditions spot, so name the rain here instead.
+      if(w.rain && striking(age)) one=rainName(w)+" "+one;
     } else {
       one="Rain rate unavailable";
     }
     if(w.rain_observed_in!=null) {
-      two=rainAmount(w.rain_observed_in)+" "+since(w.rain_since)+(w.rain_missing_minutes?"*":"");
+      two=rainAmount(w.rain_observed_in)+" "+since(w.rain_since)+(partial?"*":"");
     }
-    if(w.rain_missing_minutes) note="* Partial total. "+w.rain_missing_minutes+" missing min.";
+    if(missing) note=(partial?"* ":"")+"Total is missing "+missing+" min of reports.";
     else note="Rate from last minute. "+(w.rain_hour_in!=null?rainAmount(w.rain_hour_in)+" over the last hour.":"Total from received reports.");
   } else if(valid && w.rain_estimate_in!=null && w.rain_interval_seconds) {
     dry=!w.rain_estimate_in;
@@ -213,7 +222,7 @@ function showRain(w,valid,age) {
   var forecast=!!(f && dry);
   if(forecast) {
     // The rain total moves to the settings panel while the forecast has the line.
-    note=(model.station && two?"Rain "+two+". ":"")+"Forecast by Open-Meteo.";
+    note=(model.station && two?"Rain "+two+(missing?", missing "+missing+" min":"")+". ":"")+"Forecast by Open-Meteo.";
     one=f.label+" "+(f.high==null?"":degrees(f.high)+"° / ")+degrees(f.low)+"°";
     two=f.freezing?(f.rain_chance==null?"Freezing overnight":"Freezing, rain "+Math.round(f.rain_chance)+"%"):(f.rain_chance==null?"":"Rain "+Math.round(f.rain_chance)+"%"+(f.rain_at && f.rain_at*1000>Date.now()?" around "+hourText(f.rain_at):""));
   }
@@ -242,7 +251,7 @@ function renderWeather() {
   if(!valid) {
     $("waiting").textContent=(!offline && model && model.regional_status==="Contacting Open-Meteo")?"Checking weather…":"Weather unavailable";
   } else {
-    var wx=condition(w,sky), strike=shown("lightning") && model.lightning && age<model.lightning.ttl;
+    var wx=condition(w,sky), strike=striking(age);
     if(strike) wx=[lightningText(model.lightning.nearest_km),cloud+bolt];
     $("condition").classList.toggle("alert",!!strike);
     $("temperature").innerHTML=degrees(w.temp)+'°<small>'+(metric()?'C':'F')+'</small>';
@@ -287,28 +296,81 @@ function refresh() {
   req.send();
 }
 function pressed(id,v) { $(id).setAttribute("aria-pressed",v?"true":"false"); }
+// Alexa speech, timers and doorbells can pause the silent loop. Wait before restarting so
+// the loop does not compete with them, but act well before the Show returns to its home screen.
+var FIRST_RETRY=30000, NEXT_RETRY=60000, RETURN_RETRY=5000, STALL=15000, RENEW=120000;
+var retryAt=0, waiting=false, renewAt=0, lastSpot=-1, movedAt=0, quietSound=null, quietUrl="";
+function clockMs() { return window.performance && performance.now?performance.now():Date.now(); }
+function wanted() { return started && wantLoop && !document.hidden; }
+function note(key) { save(key,String(Math.round(Date.now()/1000))); }
+function history() {
+  var stop=Number(stored("stopped","")), left=Number(stored("left","")), parts=[];
+  if(stop>0) parts.push("Last stopped "+hourText(stop,true));
+  if(left>0) parts.push((parts.length?"left":"Left")+" the screen "+hourText(left,true));
+  return parts.length?". "+parts.join(", ")+".":"";
+}
+function renew() {
+  // A fresh copy of the sound counts as new activity. It comes from memory, so the Pi can be offline.
+  if(quietSound) {
+    var old=quietUrl;
+    quietUrl=URL.createObjectURL(quietSound);
+    audio.src=quietUrl;
+    if(old) URL.revokeObjectURL(old);
+  } else audio.load();
+}
+function fetchQuiet() {
+  var req=new XMLHttpRequest();
+  req.open("GET","/silence.mp3",true); req.responseType="arraybuffer";
+  req.onload=function(){ if(req.status===200 && req.response) quietSound=new Blob([req.response],{type:"audio/mpeg"}); };
+  req.send();
+}
+function watchLoop() {
+  var now=clockMs();
+  if(!wanted()) { lastSpot=-1; return; }
+  if(audio.paused || audio.ended || audio.error) {
+    lastSpot=-1;
+    if(!retryAt) retryAt=now+FIRST_RETRY;
+    if(now>=retryAt) { retryAt=now+NEXT_RETRY; play(true); }
+    return;
+  }
+  if(audio.currentTime!==lastSpot) { lastSpot=audio.currentTime; movedAt=now; }
+  else if(now-movedAt>=STALL) { note("stopped"); movedAt=now; renew(); play(true); return; }
+  if(now>=renewAt && quietSound) { renewAt=now+RENEW; renew(); play(true); }
+}
 function mediaStatus() {
   var active=!audio.paused && !audio.ended && wasPlaying;
-  $("start").hidden=started && (!wantLoop || active || (!hasFailed && !audio.paused));
+  $("start").hidden=started && (!wantLoop || active || waiting || (!hasFailed && !audio.paused));
   $("start").innerHTML='<span aria-hidden="true">▶︎</span> '+(started?"Resume clock":"Start clock");
-  $("mediaInfo").textContent=!wantLoop?"Silent loop off. Silk may close when idle.":(active?"Silent loop playing":(hasFailed?"Playback unavailable. Tap Resume clock to retry.":"Silent loop paused"));
+  $("mediaInfo").textContent=!wantLoop?"Silent loop off. Silk may close when idle.":(active?"Silent loop playing":(hasFailed?"Loop unavailable. Tap Resume clock":(waiting?"Silent loop paused. It will restart":"Silent loop paused")))+(started?history():"");
   $("loop").textContent=wantLoop?"Loop on":"Loop off"; pressed("loop",wantLoop);
   $("full").textContent=document.fullscreenElement || document.webkitFullscreenElement?"Exit full screen":"Full screen";
 }
-function playbackFailed() { hasFailed=true; wasPlaying=false; mediaStatus(); }
-function play() {
+function playbackFailed(err) {
+  // Replacing the sound cancels the earlier request. That is not a failure.
+  if(err && err.name==="AbortError") return;
+  hasFailed=true; waiting=false; wasPlaying=false; mediaStatus();
+}
+function play(again) {
   if (!wantLoop) return mediaStatus();
-  hasFailed=false;
+  // An automatic retry keeps the Resume button as it is until the sound really plays.
+  if(!again) hasFailed=false;
   try {
-    if(audio.error) audio.load();
+    if(audio.error) renew();
     var p=audio.play();
     if(p && p.catch) p.catch(playbackFailed);
   } catch(e) { playbackFailed(); }
   mediaStatus();
 }
-audio.addEventListener("playing",function(){wasPlaying=true;hasFailed=false;mediaStatus();});
-audio.addEventListener("pause",function(){wasPlaying=false;mediaStatus();});
-audio.addEventListener("error",playbackFailed);
+audio.addEventListener("playing",function(){
+  wasPlaying=true; hasFailed=waiting=false; retryAt=0;
+  if(!renewAt) renewAt=clockMs()+RENEW;
+  mediaStatus();
+});
+audio.addEventListener("pause",function(){
+  if(wasPlaying && wanted()) { note("stopped"); waiting=true; retryAt=clockMs()+FIRST_RETRY; }
+  wasPlaying=false; mediaStatus();
+});
+audio.addEventListener("error",function(){playbackFailed();});
 function fullscreen(exit) {
   var root=document.documentElement;
   var show=root.requestFullscreen || root.webkitRequestFullscreen;
@@ -386,9 +448,10 @@ $("loop").onclick=function(){wantLoop=!wantLoop; save("loop",wantLoop?"yes":"no"
 ["auto","day","night"].forEach(function(k){$(k).onclick=function(){mode=k;save("mode",mode);sync();};});
 ["twelve","twentyfour"].forEach(function(k){$(k).onclick=function(){h24=k==="twentyfour";save("hours",h24?"24":"12");sync();};});
 function resume() {
-  if(document.hidden) return;
+  if(document.hidden) { if(started) note("left"); waiting=false; return; }
   resize(); lastMinute=""; tick(); refresh();
-  if(started && wantLoop && audio.paused) play();
+  if(started && wantLoop && audio.paused) { play(); retryAt=clockMs()+RETURN_RETRY; }
+  mediaStatus();
 }
 window.addEventListener("resize",resize);
 window.addEventListener("pageshow",resume);
@@ -396,6 +459,8 @@ window.addEventListener("focus",resume);
 document.addEventListener("visibilitychange",resume);
 ["fullscreenchange","webkitfullscreenchange"].forEach(function(n){document.addEventListener(n,function(){resize();mediaStatus();});});
 resize(); showLevel(); syncMore(); formatters(); tick(); mediaStatus(); refresh();
+fetchQuiet();
 setInterval(tick,1000);
+setInterval(watchLoop,5000);
 setInterval(refresh,10000);
 })();

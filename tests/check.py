@@ -141,6 +141,31 @@ class Station(unittest.TestCase):
             self.weather.ingest(raw, NOW + 1000)
         self.assertEqual(self.weather.invalid, 2)
 
+    def test_rain_levels_match_tempest(self):
+        # Rates in mm per hour at each published boundary.
+        for rate, name in ((0, None), (0.24, "Very light"), (0.25, "Light"), (0.99, "Light"), (1, "Moderate"),
+                           (3.99, "Moderate"), (4, "Heavy"), (15.9, "Heavy"), (16, "Very heavy"),
+                           (49.9, "Very heavy"), (50, "Extreme"), (200, "Extreme")):
+            self.assertEqual(clock.rain_level(rate/60), name, rate)
+        self.assertIsNone(clock.rain_level(None))
+        self.weather.ingest(packet(A, NOW, rain=0.1), NOW)
+        self.assertEqual(self.weather.snapshot(NOW)["weather"]["rain_level"], "Heavy")
+        # An old report does not describe the rain now.
+        self.assertIsNone(self.weather.snapshot(NOW + 121)["weather"]["rain_level"])
+
+    def test_trace_rain_lets_the_forecast_back_sooner(self):
+        self.weather.ingest(packet(A, NOW, rain=0.02), NOW)
+        for minute, expected in ((4, True), (6, False)):
+            stamp = NOW + minute * 60
+            self.weather.ingest(packet(A, stamp), stamp)
+            self.assertIs(self.weather.snapshot(stamp)["weather"]["rain_recent"], expected)
+        # Drops that add up to 0.01 inch count as a shower.
+        for minute in range(7, 20):
+            self.weather.ingest(packet(A, NOW + minute * 60, rain=0.02), NOW + minute * 60)
+        stamp = NOW + 45 * 60
+        self.weather.ingest(packet(A, stamp), stamp)
+        self.assertTrue(self.weather.snapshot(stamp)["weather"]["rain_recent"])
+
     def test_rain_line_stays_between_showers(self):
         self.weather.ingest(packet(A, NOW, rain=0.3), NOW)
         for minute, expected in ((1, True), (29, True), (31, False)):

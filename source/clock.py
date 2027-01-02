@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 
 BASE = Path(__file__).resolve().parent
-VERSION = "1.5.0"
+VERSION = "1.5.2"
 LAN = tuple(ipaddress.ip_network(n) for n in
             ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -29,6 +29,10 @@ FORECAST_TTL = 6*3600
 LIGHTNING_TTL = 15*60
 GUST_WINDOW = 10*60
 RAIN_HOLD = 30*60       # Keep the rain line up between showers.
+TRACE_HOLD = 5*60       # The same after a few drops.
+TRACE_MM = 0.254        # 0.01 inch.
+# Tempest's published intensity levels. Each applies below its limit in mm per hour.
+RAIN_LEVELS = ((0.25, "Very light"), (1, "Light"), (4, "Moderate"), (16, "Heavy"), (50, "Very heavy"))
 
 RAIN_TIMING_MIN = 30    # Lowest percent chance worth a time.
 ALERT_POLL = 120
@@ -129,6 +133,13 @@ def station_packet(data, serial, now):
 def local_day(epoch):
     return time.strftime("%Y-%m-%d", time.localtime(epoch))
 
+def rain_level(mm_per_minute):
+    """Name for the last minute of rain, matching the Tempest app. None when dry or unknown."""
+    if not mm_per_minute:
+        return None
+    rate = round(mm_per_minute*60, 4)
+    return next((name for limit, name in RAIN_LEVELS if rate < limit), "Extreme")
+
 class RainLog:
     """Raw one-minute reports received in this session. No synthetic zeros."""
     def __init__(self):
@@ -155,7 +166,12 @@ class RainLog:
         missing = last - first + 1 - len(self.samples)
         recent = [mm for i,mm in self.samples.items() if last-60 < i <= last]
         wet = max((i for i,mm in self.samples.items() if mm>0), default=None)
-        return dict(rain_recent=wet is not None and now-(wet+1)*60 < RAIN_HOLD,
+        hold = 0
+        if wet is not None:
+            # Only a measurable shower keeps the line for the full time.
+            shower = sum(mm for i,mm in self.samples.items() if wet-RAIN_HOLD//60 < i <= wet)
+            hold = RAIN_HOLD if round(shower, 4) >= TRACE_MM else TRACE_HOLD
+        return dict(rain_recent=wet is not None and now-(wet+1)*60 < hold,
                     rain_observed_in=round(sum(self.samples.values())/25.4, 6),
                     rain_since=first*60, rain_missing_minutes=missing,
                     rain_samples=len(self.samples),
@@ -557,6 +573,7 @@ class Weather:
                 gusts = [g for t, g in self.gusts if now-t < GUST_WINDOW]
                 weather["gust"] = max(gusts) if gusts and c["gusts"] else None
                 weather["rain_rate_in_hr"] = None if mm is None or now-station["time"]>120 else mm*60/25.4
+                weather["rain_level"] = None if now-station["time"]>120 else rain_level(mm)
             if model:
                 weather.update(code=model["code"], day=model["day"],
                                model_ttl=model["time"] + 3600 - now)

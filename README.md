@@ -4,7 +4,7 @@
 
 Turn an **Echo Show into a full-screen bedside clock** with local weather, served by a Raspberry Pi on your own network. The large digits dim to warm amber at night. Weather comes from Open-Meteo or from your own Tempest station.
 
-**Version 1.5.0** · Raspberry Pi OS · Python 3.8 or later · No extra packages · [MIT license](LICENSE)
+**Version 1.5.2** · Raspberry Pi OS · Python 3.8 or later · No extra packages · [MIT license](LICENSE)
 
 [Download the source ZIP](https://github.com/n3bkv/EchoClock-Pi/archive/refs/heads/main.zip) · [Releases](https://github.com/n3bkv/EchoClock-Pi/releases) · [Report an issue](https://github.com/n3bkv/EchoClock-Pi/issues)
 
@@ -19,12 +19,12 @@ The Pi hosts a small web page and the Show opens it in the Silk browser. No Alex
 - Forecast high, low and chance of rain, with the likely hour and a note on freezing nights
 - National Weather Service warnings and advisories (United States only)
 - The moon drawn in its real phase
-- Lightning distance and wind gusts from a Tempest station
+- Rain intensity, lightning distance and wind gusts from a Tempest station
 - US or metric units, with wind in mph, km/h, m/s or knots
 - Optional live readings from a Tempest station over local UDP, with no Tempest login
 - Station selection by **ST-** serial number, even when several hubs share the network
 - Optional Node-RED relay
-- Silent audio loop that helps keep Silk open
+- Silent audio loop that helps keep Silk open and restarts itself after interruptions
 - Optional systemd service that starts with the Pi
 
 ## Requirements
@@ -153,13 +153,19 @@ The footer names the active weather source. The settings panel shows the selecte
 
 <br clear="right">
 
+## Keeping Silk open
+
+An Echo Show returns to its home screen after a few minutes without activity. The clock plays a silent loop to help prevent that. Alexa replies, timers, announcements and doorbells can pause it. The clock waits 30 seconds so it does not compete with them, then restarts the loop and keeps trying once a minute.
+
+This is a workaround, not a guarantee. Amazon controls when Silk closes. Once the Show has left the page, the clock cannot bring itself back.
+
 ## Forecast, alerts and other extras
 
 These are on by default. To turn one off, set `forecast`, `rain_timing`, `alerts`, `moon_phase`, `lightning` or `gusts` to `false`.
 
 **Forecast.** When it's dry, the line under the weather shows today's high, low and chance of rain. At 6 PM it changes to tomorrow, unless something is coming sooner. A 30% or higher chance of rain before midnight shows **Tonight** with the overnight low and the rain chance, until that chance has passed. If the temperature is expected to reach freezing before 9 AM, **Tonight** shows the low with a freezing note and any rain chance. The chance of rain for today covers the hours still ahead. When the chance is 30% or more, the clock adds the hour when rain is most likely, such as **Rain 70% around 3 AM**. Forecasts come from Open-Meteo and need `open_meteo` set to `true`.
 
-When it rains, the rain line returns. It stays until your Tempest has been dry for 30 minutes.
+When it rains, the rain line returns. It stays until your Tempest has been dry for 30 minutes. After less than 0.01 inch, it stays for 5.
 
 **Weather alerts.** An active National Weather Service warning or advisory takes the top line and the date moves to the footer. Watches and minor statements are skipped. If several are active, the clock shows the most serious one and lists the others in the settings panel. The clock checks every two minutes. Alerts make no sound and dim at night with the rest of the display. **Do not rely on them for safety. Keep a weather radio or phone alerts for that.**
 
@@ -191,8 +197,21 @@ Only the selected sensor is displayed. If its reports stop for five minutes, the
 The rain line appears when it's raining or when the forecast is off or unavailable. In dry weather, tap the time to see the rain total in the settings panel.
 
 - **Rain rate** projects the last minute of rain to an hourly rate. It can jump quickly.
-- **Since** totals the reports received in this session. It resets at local midnight or when the clock restarts. An asterisk marks missing minutes.
+- **Since** totals the reports received in this session. It resets at local midnight or when the clock restarts. An asterisk means more than five one-minute reports are missing. The settings panel shows the exact number.
 - **Est. rain** is Open-Meteo's modeled amount, shown when no station reading is available.
+
+While it rains, the sky conditions show how hard, using the same levels as the Tempest app. During lightning, the level moves to the rain line.
+
+| Level | Rate in mm/hr | Rate in in/hr |
+| --- | --- | --- |
+| Very light | Under 0.25 | Under 0.01 |
+| Light | 0.25 to 1 | 0.01 to 0.04 |
+| Moderate | 1 to 4 | 0.04 to 0.16 |
+| Heavy | 4 to 16 | 0.16 to 0.63 |
+| Very heavy | 16 to 50 | 0.63 to 2 |
+| Extreme | 50 or more | 2 or more |
+
+Without a Tempest, the clock uses Open-Meteo's descriptions, such as **Light drizzle**, **Moderate rain** or **Heavy showers**.
 
 Totals use raw UDP reports and can differ from the corrected totals in the Tempest app.
 
@@ -216,10 +235,11 @@ The footer changes to **Tempest via Node-RED**. The relay sends to `127.0.0.1` o
 | Page opens on a computer but not the Show | Check guest Wi-Fi isolation, access point isolation and VLAN rules between the Show and the Pi. |
 | Weather unavailable | Check the Pi's internet access and clock. Open `/status` on the clock's address for details. |
 | Tempest never appears | Run `check_stations.py`. Confirm the serial and that the hub and Pi share a broadcast network. |
-| No forecast | Set `forecast` and `open_meteo` to `true`. The rain line replaces the forecast during rain and for 30 minutes afterward. |
+| No forecast | Set `forecast` and `open_meteo` to `true`. The rain line replaces the forecast during rain and for up to 30 minutes afterward. |
 | No weather alerts | They appear only during an active warning or advisory. Tap the time, then **More**. The bottom line should say **Alerts: received**. |
 | Stale or future observation | Correct the date and time on the Pi. |
-| Silk closes or ads return | Tap the time and confirm **Silent loop playing**. The loop is a best-effort workaround. Amazon controls when Silk closes. |
+| Silk closes or Amazon's clock returns | Open Silk again and tap **Resume clock** if it appears. Then tap the time. The line near the bottom shows when the loop last stopped and when the clock last left the screen. See [Keeping Silk open](#keeping-silk-open). |
+| Alexa music or a call is interrupted | Turn the loop off and test again. |
 | Doorbell alerts change | Turn the loop off and test again. If needed, close Silk and compare. |
 
 ## Privacy and security
@@ -244,7 +264,7 @@ To update, run `git pull` in the project folder and then `sudo bash install.sh`.
 
 ## Developer checks
 
-The tests use Python's standard library and made-up sensors. They cover settings, units, screen options, station isolation, rain totals, forecasts, alerts, moon phases, lightning, gusts, the web server and the relay port.
+The tests use Python's standard library and made-up sensors. They cover settings, units, screen options, station isolation, rain totals, rain levels, forecasts, alerts, moon phases, lightning, gusts, the web server and the relay port.
 
 ```bash
 python3 -B tests/check.py
